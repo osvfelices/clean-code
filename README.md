@@ -247,6 +247,20 @@ in Codex.
 
 Requires Python 3.9 or newer, and Node 18 or newer for `npx` only.
 
+### As a Claude Code plugin
+
+```bash
+claude plugin install clean-code --marketplace osvfelices/clean-code   # Claude Code 2.1.292 or newer
+```
+
+The plugin runs the same checker from its own folder with `python3` and registers the same hooks,
+the `/clean-code:clean-code` skill, the `clean-code:clean-reviewer` agent and the
+`/clean-code:clean-config` and `/clean-code:options` commands. It has no tree-sitter environment, so
+`.tsx` and `.jsx` edits are reported as not checked unless that `python3` has a parser of its own,
+and `/clean` comes with the installer only. Use the plugin or the installer for Claude Code, not
+both: with both, every hook runs twice. Remove it with
+`claude plugin uninstall clean-code@osvfelices-clean-code`.
+
 ## Configuration
 
 `.clean-code.json` at the project root, the directory the agent names or the top of the git

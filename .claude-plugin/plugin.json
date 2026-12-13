@@ -1,0 +1,28 @@
+{
+  "name": "clean-code",
+  "version": "3.1.0",
+  "description": "Deterministic edit-time guardrails: hooks check the lines an agent writes and block edits that weaken safeguards, with a short engineering skill and a read-only reviewer.",
+  "author": {
+    "name": "osvfelices",
+    "url": "https://github.com/osvfelices"
+  },
+  "homepage": "https://github.com/osvfelices/clean-code",
+  "repository": "https://github.com/osvfelices/clean-code",
+  "license": "MIT",
+  "keywords": [
+    "clean-code",
+    "code-quality",
+    "hooks",
+    "ai-slop",
+    "typescript",
+    "python"
+  ],
+  "commands": [
+    "./claude/commands/clean-config.md",
+    "./claude/commands/options.md"
+  ],
+  "agents": [
+    "./claude/agents/clean-reviewer.md"
+  ],
+  "icon": "./assets/executor.png"
+}

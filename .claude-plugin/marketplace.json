@@ -1,0 +1,17 @@
+{
+  "name": "osvfelices-clean-code",
+  "description": "Clean Code by osvfelices: edit-time engineering guardrails for Claude Code.",
+  "owner": {
+    "name": "osvfelices"
+  },
+  "plugins": [
+    {
+      "name": "clean-code",
+      "source": "./",
+      "description": "Deterministic edit-time guardrails for Claude Code: hooks, a short engineering skill and a read-only reviewer.",
+      "skills": [
+        "./skills/clean-code"
+      ]
+    }
+  ]
+}
