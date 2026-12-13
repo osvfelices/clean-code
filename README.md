@@ -1,5 +1,5 @@
 <p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/executor-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/executor-dark.png">
   <img src="assets/executor.png" alt="" width="180">
 </picture></p>
 
