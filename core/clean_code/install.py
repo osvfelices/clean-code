@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -223,9 +224,13 @@ def merged_settings(agent: Agent, check: Path, python: Path | None) -> str:
 
 def read_settings(file: Path) -> dict:
     try:
-        text = file.read_text(encoding="utf-8") if file.is_file() else ""
-    except OSError as exc:
-        raise InstallError(f"cannot read {file}: {exc.strerror}.") from exc
+        if not stat.S_ISREG(file.lstat().st_mode):
+            raise InstallError(f"{file} must be a regular file.")
+        text = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"cannot read {file}: {exc}.") from exc
     try:
         data = json.loads(text) if text.strip() else {}
     except json.JSONDecodeError as exc:

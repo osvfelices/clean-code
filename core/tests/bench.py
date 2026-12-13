@@ -19,7 +19,8 @@ HERE = Path(__file__).resolve().parent
 CHECKER = HERE.parent / "clean_check.py"
 REPOSITORY = HERE.parent.parent
 
-sys.path.insert(0, str(HERE.parent))
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
 from clean_code import BY_ID, CHECKED  # noqa: E402
 from clean_code.source import get_parser  # noqa: E402
 
@@ -109,17 +110,19 @@ def replay(settings: dict) -> list[dict]:
 def summary(cases: list[dict], edits: list[dict]) -> dict:
     tp = fn = fp = tn = 0
     declined = wrong_declines = 0
+    mismatches = []
     for row in cases:
-        if row["outcome"] == "not_checked":
-            declined += 1
-            wrong_declines += row["expected"] != "not_checked"
-            continue
         expected = set() if row["expected"] == "not_checked" else set(row["expected"])
         got = set(row["rules"])
+        wanted = "not_checked" if row["expected"] == "not_checked" else "report" if expected else "silent"
+        if row["outcome"] != wanted or got != expected:
+            mismatches.append(row["id"])
+        if row["outcome"] == "not_checked":
+            declined += 1
+            wrong_declines += wanted != "not_checked"
+            continue
         tp, fn, fp = tp + len(expected & got), fn + len(expected - got), fp + len(got - expected)
-        tn += not expected and not got
-    mismatches = [r["id"] for r in cases if (r["expected"] == "not_checked") != (r["outcome"] == "not_checked")
-                  or (r["outcome"] != "not_checked" and sorted(r["rules"]) != sorted(set(r["expected"])))]
+        tn += row["outcome"] == wanted == "silent"
 
     def spread(rows: list[dict]) -> dict:
         times = sorted(r["seconds"] for r in rows)

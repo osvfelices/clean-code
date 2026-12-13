@@ -158,27 +158,29 @@ def line_starts(text: str) -> list[int]:
 
 def python_reading(text: str) -> Reading:
     """Comments and strings from the tokenizer, docstrings from the syntax tree."""
-    try:
-        with warnings.catch_warnings():
-            # An invalid escape is the author's warning to read, not something to print into a hook.
-            warnings.simplefilter("ignore")
-            tree = ast.parse(text)
-        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
-    except (SyntaxError, tokenize.TokenError, ValueError) as exc:
-        raise Unparsable(f"not valid Python at line {getattr(exc, 'lineno', '?')}") from exc
     lines = text.split("\n")
     starts = line_starts(text)
+    fields = []
+    # Python 3.12 and later tokenize replacement fields as code.
+    middles = {getattr(tokenize, name) for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, name)}
+    with warnings.catch_warnings():
+        # An invalid escape is the author's warning to read, not something to print into a hook.
+        warnings.simplefilter("ignore")
+        try:
+            tree = ast.parse(text)
+            tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        except (SyntaxError, tokenize.TokenError, ValueError) as exc:
+            raise Unparsable(f"not valid Python at line {getattr(exc, 'lineno', '?')}") from exc
+        if not middles:
+            fields = f_string_fields(tree, text, lines, starts) if EXACT_FIELD_POSITIONS else scanned_fields(tokens, starts)
 
     def offset(row: int, column: int) -> int:
         return starts[row - 1] + column
 
     comments = [(offset(*t.start), offset(*t.end), t.string) for t in tokens
                 if t.type == tokenize.COMMENT and not (t.start == (1, 0) and t.string.startswith("#!"))]
-    # Since 3.12 an f-string is split into its text and its replacement fields, which are code.
-    middles = {getattr(tokenize, name) for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, name)}
     literals = string_contents(tokens, offset, middles)
-    if not middles:
-        fields = f_string_fields(tree, text, lines, starts)
+    if fields:
         literals = without(literals, fields) + [s for start, end in fields for s in strings_within(text, start, end)]
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
@@ -217,10 +219,68 @@ def f_string_fields(tree: ast.AST, text: str, lines: list[str], starts: list[int
         end = starts[field.end_lineno - 1] + char_column(lines[field.end_lineno - 1], field.end_col_offset)
         nested = any(isinstance(inner, ast.JoinedStr) for inner in ast.walk(field))
         if nested or not parses_as(text[start:end], field):
-            version = f"{sys.version_info[0]}.{sys.version_info[1]}"
-            raise Unparsable(f"an f-string field at line {field.lineno} cannot be located by Python {version}")
+            raise unlocatable(field.lineno)
         fields.append((start, end))
     return fields
+
+
+# Earlier 3.9 builds report the first occurrence of a repeated field twice.
+EXACT_FIELD_POSITIONS = sys.version_info >= (3, 12) or ast.parse('f"{a}{a}"').body[0].value.values[1].value.col_offset == 6
+FIELD_OPENING = re.compile(r"\\\\|\\N\{[^}]*\}|\{\{|(\{)")
+RAW_FIELD_OPENING = re.compile(r"\{\{|(\{)")
+
+
+def scanned_fields(tokens: list, starts: list[int]) -> list[Extent]:
+    """Recover fields per token because the tree merges adjacent strings, even ordinary literals."""
+    fields = []
+    for token in tokens:
+        if token.type != tokenize.STRING or not token.string[:2].lower().startswith(("f", "rf")):
+            continue
+        row, column = token.start
+        base = starts[row - 1] + column
+        source = token.string
+        opening = RAW_FIELD_OPENING if source[:2].lower() in ("rf", "fr") else FIELD_OPENING
+        joined = ast.parse(source, mode="eval").body
+        cursor = 0
+        for field, in_spec in fields_in_order(joined):
+            if field.end_lineno != 1 or any(isinstance(n, ast.JoinedStr) for n in ast.walk(field)):
+                raise unlocatable(row + field.lineno - 1)
+            if in_spec:
+                brace = source.find("{", cursor)
+            else:
+                brace = next((m.start() for m in opening.finditer(source, cursor) if m.group(1)), -1)
+            if brace < 0:
+                raise unlocatable(row)
+            start, cursor = field_extent(source, brace + 1, field, row)
+            fields.append((base + start, base + cursor))
+    return fields
+
+
+def fields_in_order(joined: ast.JoinedStr, in_spec: bool = False):
+    for value in joined.values:
+        if isinstance(value, ast.FormattedValue):
+            yield value.value, in_spec
+            if value.format_spec:
+                yield from fields_in_order(value.format_spec, True)
+
+
+def field_extent(source: str, start: int, field: ast.expr, row: int) -> Extent:
+    """The tree retains the expression's byte width but drops redundant parentheses."""
+    width = field.end_col_offset - field.col_offset
+    while start < len(source):
+        if not source[start].isspace():
+            end = start + char_column(source[start:], width)
+            if parses_as(source[start:end], field):
+                return start, end
+            if source[start] != "(":
+                break
+        start += 1
+    raise unlocatable(row)
+
+
+def unlocatable(row: int) -> Unparsable:
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    return Unparsable(f"an f-string field at line {row} cannot be located by Python {version}")
 
 
 def parses_as(source: str, node: ast.AST) -> bool:

@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from .config import TS_LIKE, matches_any
@@ -42,16 +43,21 @@ def edited_lines(payload: dict) -> list[tuple[Path, set[int] | None]]:
 def claude_additions(response: dict) -> dict[int, str] | None:
     """Line number to text for every line Claude Code reports adding, read from its structuredPatch."""
     if response.get("type") == "create":
-        return dict(enumerate(str(response.get("content", "")).split("\n"), 1))
+        content = response.get("content")
+        return dict(enumerate(content.split("\n"), 1)) if isinstance(content, str) else None
     hunks = response.get("structuredPatch")
     if not isinstance(hunks, list):
         return None
     added: dict[int, str] = {}
     for hunk in hunks:
-        line = hunk.get("newStart")
-        if not isinstance(line, int):
+        if not isinstance(hunk, dict):
             return None
-        for row in hunk.get("lines", []):
+        line, rows = hunk.get("newStart"), hunk.get("lines")
+        if type(line) is not int or line < 1 or not isinstance(rows, list):
+            return None
+        for row in rows:
+            if not isinstance(row, str):
+                return None
             if row[:1] == "+":
                 added[line] = row[1:]
             if row[:1] in (" ", "+"):
@@ -164,10 +170,87 @@ def seen_before(session: str, path: Path, report: str) -> bool:
 WEAKENING = [
     (r"\"strict\"\s*:\s*false", "disables TypeScript strict mode"),
     (r"\"(noImplicitAny|strictNullChecks|noUnusedLocals|noUnusedParameters)\"\s*:\s*false", "disables a strictness flag"),
-    (r"\"[\w@/-]+\"\s*:\s*(\"off\"|0)\b", "turns a lint rule off"),
     (r"eslint-disable|@ts-nocheck", "adds a blanket suppression"),
     (r"ignore\s*=\s*\[.*\"(E|F|B|S)\d*\"", "ignores a ruff/flake8 rule family"),
 ]
+
+
+LINT_CONFIG = re.compile(r"(?:\.eslintrc(?:\.(?:json|ya?ml|[cm]?[jt]s))?|eslint\.config\.[cm]?[jt]s|package\.json)")
+CONFIG_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|\#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w@./-]+|\S""", re.S)
+OFF = {"0", "off", '"off"', "'off'", "`off`"}
+
+
+def disabled_rules(path: Path, text: str) -> set[tuple[str, int]]:
+    """Compare occurrences of each rule across overrides, ignoring unrelated rules and options."""
+    if path.name == "package.json":
+        try:
+            package = json.loads(text)
+        except (ValueError, RecursionError):
+            return set()
+        if not isinstance(package, dict) or "eslintConfig" not in package:
+            return set()
+        text = json.dumps(package["eslintConfig"])
+    entries = list(literal_rules(text))
+    if path.suffix in ("", ".yaml", ".yml"):
+        entries.extend(yaml_rules(text))
+    disabled = set()
+    occurrences = Counter()
+    for name, severity in entries:
+        occurrences[name] += 1
+        if severity in OFF:
+            disabled.add((name, occurrences[name]))
+    return disabled
+
+
+def literal_rules(text: str):
+    """Read direct entries of literal rules objects without executing JS or interpreting options."""
+    tokens = [t for t in CONFIG_TOKEN.findall(text) if not t.startswith(("//", "/*", "#"))]
+    parents = []
+    for i, token in enumerate(tokens):
+        if token in ("{", "["):
+            key = tokens[i - 2].strip("'\"") if i >= 2 and tokens[i - 1] == ":" else ""
+            parents.append(key)
+        elif token in ("}", "]") and parents:
+            parents.pop()
+        elif token == ":" and parents and parents[-1] == "rules":
+            if any(key not in ("", "overrides") for key in parents[:-1]):
+                continue
+            first = i + 1
+            if first < len(tokens) and tokens[first] == "[":
+                first += 1
+            if first < len(tokens):
+                yield tokens[i - 1].strip("'\""), tokens[first]
+
+
+def yaml_rules(text: str):
+    """A block mapping's indentation separates rule severities from their options."""
+    parents = []
+    pending = ""
+    for line in text.splitlines():
+        content = line.partition("#")[0].strip()
+        if not content:
+            continue
+        indent = len(line) - len(line.lstrip())
+        while parents and indent <= parents[-1][0]:
+            parents.pop()
+        if pending:
+            if content == "[":
+                continue
+            yield pending, content.removeprefix("- ").lstrip(" [").split(",", 1)[0].rstrip(" ]")
+            pending = ""
+            continue
+        key, colon, value = content.removeprefix("- ").partition(":")
+        if not colon:
+            continue
+        key = key.strip("'\" ")
+        value = value.strip()
+        if parents and parents[-1][1] == "rules" and all(k == "overrides" for _, k in parents[:-1]):
+            if value in ("", "["):
+                pending = key
+            else:
+                yield key, value.lstrip(" [").split(",", 1)[0].rstrip(" ]")
+        if not value:
+            parents.append((indent, key))
 
 
 PROSE = {".md", ".mdx", ".txt", ".rst", ".adoc"}
@@ -211,9 +294,8 @@ def patch_sections(patch: str, cwd: Path) -> list[tuple[Path, str, str]]:
     return [(path, rows(body, "-"), rows(body, "+")) for _, path, body in patch_files(patch, cwd)]
 
 
-def rows(body: list[str], sign: str) -> str:
-    """The text of a patch body's removed ("-") or added ("+") rows."""
-    return "\n".join(r[1:] for r in body if r[:1] == sign)
+def rows(body: list[str], signs: str) -> str:
+    return "\n".join(r[1:] for r in body if r and r[0] in signs)
 
 
 def edit_targets(payload: dict, root: Path) -> list[tuple[Path, list[tuple[str, str]], bool]]:
@@ -227,7 +309,19 @@ def edit_targets(payload: dict, root: Path) -> list[tuple[Path, list[tuple[str, 
     cwd = Path(payload.get("cwd") or os.getcwd())
     patch = inp.get("command", "") if isinstance(inp, dict) else ""
     if tool == "apply_patch" or (isinstance(patch, str) and "*** Begin Patch" in patch):
-        return [(path, [(rows(body, "-"), rows(body, "+"))], op == "Delete") for op, path, body in patch_files(patch, cwd)]
+        targets = []
+        for op, path, body in patch_files(patch, cwd):
+            pairs = [(rows(body, "-"), rows(body, "+"))]
+            if op == "Update" and LINT_CONFIG.fullmatch(path.name):
+                # Include unchanged neighbors so a pure insertion has a location.
+                pairs = []
+                for anchor, hunk in patch_hunks(body):
+                    old, new = rows(hunk, "- "), rows(hunk, "+ ")
+                    if anchor and not old:
+                        old, new = anchor, anchor + "\n" + new
+                    pairs.append((old, new))
+            targets.append((path, pairs, op == "Delete"))
+        return targets
     target = inp.get("file_path") or inp.get("path")
     if not target:
         return []
@@ -266,6 +360,26 @@ def weakening(path: Path, pairs: list[tuple[str, str]], root: Path) -> str | Non
     return None
 
 
+def lint_change(path: Path, before: str, after: str) -> str | None:
+    if disabled_rules(path, after) - disabled_rules(path, before):
+        return f"turns a lint rule off in {path.name}"
+    return None
+
+
+def proposed_lint_change(path: Path, pairs: list[tuple[str, str]], root: Path, inp: dict) -> str | None:
+    """An Edit may replace only a number inside a multiline severity or option."""
+    if "content" in inp and pairs:
+        return lint_change(path, *pairs[0])
+    before = text_inside(path, root) or ""
+    after = before
+    for old, new in pairs:
+        if old and old in after:
+            after = after.replace(old, new, -1 if inp.get("replace_all") else 1)
+        else:
+            after = new
+    return lint_change(path, before, after)
+
+
 def pre_check(payload: dict, root: Path) -> str | None:
     tool = payload.get("tool_name", "")
     inp = payload.get("tool_input", {}) or {}
@@ -279,6 +393,8 @@ def pre_check(payload: dict, root: Path) -> str | None:
             return None
     for path, pairs, deletes in edit_targets(payload, root):
         why = weakening(path, pairs, root) or (test_deletion(path) if deletes else None)
+        if not why and not deletes and LINT_CONFIG.fullmatch(path.name):
+            why = proposed_lint_change(path, pairs, root, inp)
         if why:
             return f"Blocked: this edit {why}. Keep every safeguard and type; if one is wrong, ask the user."
     return None

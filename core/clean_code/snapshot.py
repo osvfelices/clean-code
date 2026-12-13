@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import CHECKED, Config, matches_any
-from .hooks import test_deletion, weakening
+from .hooks import LINT_CONFIG, lint_change, test_deletion, weakening
 
 SHELLS = {"Bash", "PowerShell"}
 
@@ -305,7 +305,7 @@ def changes(payload: dict) -> tuple[Path, list[Change], list[str]]:
         for other in others:
             create(state, f".shared.{other}")
         if (others or lstat(state / f".shared.{key}")) and found:
-            raise Unsupported("another shell command was changing this worktree at the same time, so its changes cannot be told apart")
+            raise Unsupported("another shell command may have changed this worktree at the same time, so its changes cannot be told apart")
     finally:
         remove(claimed)
         remove(state / f".shared.{key}")
@@ -740,6 +740,7 @@ def shell_report(payload: dict, cfg: Config, root: Path) -> tuple[list[tuple[Pat
         if change.doubt:
             notes.append(f"{change.path} not checked, {change.doubt}")
             continue
+        why = None
         lines: set[int] = set()
         hunks: list[tuple[str, str]] = []
         if change.after is not None:
@@ -750,7 +751,9 @@ def shell_report(payload: dict, cfg: Config, root: Path) -> tuple[list[tuple[Pat
                     notes.append(f"{change.path} not checked, it is not UTF-8 text")
                 continue
             lines, hunks = diff(old, new) if change.before is not None else (set(range(1, len(new) + 1)), [("", "\n".join(new))])
-        why = weakening(path, hunks, root) or (test_deletion(path) if change.after is None else None)
+            if LINT_CONFIG.fullmatch(path.name):
+                why = lint_change(path, "\n".join(old), "\n".join(new))
+        why = why or weakening(path, hunks, root) or (test_deletion(path) if change.after is None else None)
         if why:
             warnings.append(f"the shell command {why}. It already ran: undo that change, or ask the user whether to keep it.")
         if lines and path.suffix in CHECKED:

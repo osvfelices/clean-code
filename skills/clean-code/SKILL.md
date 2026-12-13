@@ -1,29 +1,30 @@
 ---
 name: clean-code
-description: Engineering guardrails for writing, editing or reviewing source code, so an edit leaves no residue, keeps every type and reads like the code around it. Use on any coding task that creates or changes source code.
+description: Apply Clean Code principles when writing, editing, refactoring or reviewing source code. Fix code smells, AI slop, warnings and unsafe changes.
 ---
 
-# clean-code
+After each edit and each shell command in a Git worktree, hooks check changed lines in TS, TSX, JS, JSX and Python, with best-effort coverage elsewhere. Fix findings by line in the file you’re editing. Read `not checked` lines yourself before judging them. Clean edits are silent.
 
-After each edit, and after each shell command in a Git worktree, a hook reads the lines you just wrote in TypeScript, TSX, JavaScript, JSX or Python, and in other languages on a best-effort basis. It lists what to fix by line, says `not checked` when it cannot read a change, and says nothing otherwise. Fix what it lists, in the file you are editing; leave older code alone unless asked. `not checked` is not clean: read those lines yourself. A shell command is checked on the source changes visible when its tool reports completion, and its safeguards only after it ran: if the hook says it weakened one, undo it. Writes that occur after the tool completion event, including detached or background descendants, are outside that observation boundary. Tracked and Git-visible untracked files are covered; Git-ignored paths are outside shell coverage unless they are already tracked, and `.clean-code.json` exclusions stay unchecked as before. Writes outside the worktree and other tools' writes are not seen. What follows covers what a hook cannot see.
+Hooks block structured edits that weaken safeguards. They check shell writes only after the command runs. Undo any weakening they report. Coverage includes tracked and Git-visible untracked files. Git-ignored paths are outside shell coverage unless they are already tracked. Writes after the tool completion event, including detached or background descendants, are outside that observation boundary. Shell coverage excludes writes outside the worktree and writes by other tools. `.clean-code.json` exclusions silence source findings but safeguards may still apply.
+
+Clean code reads like prose and shows care. Leave touched code cleaner through obvious, proportionate local fixes that preserve behavior. Remove dead code, redundant logic and filler. Correct misleading names.
 
 ## Comments
-Keep a comment that gives intent, a consequence, a constraint the code cannot show, or a public contract. Delete one that narrates the edit or repeats the code; rewrite a useful one that reads badly. Plain sentences: the hook flags decorative glyphs, all-caps emphasis, task or phase labels, and file headers past four lines.
+Keep intent, consequences, hidden constraints and public contracts. Delete narration and repetition. Rewrite unclear comments plainly. Projects may disable style rules on glyphs, capitals, task or phase labels and headers over four lines.
 
 ## Names
-Reveal intent so the reader can skip the body. One word per concept, in the project's own vocabulary. Nouns for types, verbs for functions, predicates for booleans. No encodings, no `Manager`/`Helper`/`Utils` dumps.
+Reveal intent so readers can skip the body. Use one project term per concept. Nouns for types, verbs for functions, predicates for booleans. Avoid encodings and Manager, Helper or Utils dumps.
 
 ## Functions
-One job at one level of abstraction, callers above callees. Keep required parameters few; group related ones into an object. A boolean that picks between two behaviors usually wants two functions; a boolean that is data is fine. Change state or answer a question, not both. No hidden side effects or temporal coupling. Extract only when the new name reads better than the body.
+One job, one abstraction level, callers above callees. Minimize required parameters and group related ones. A boolean selecting between behaviors usually warrants two functions. Data booleans are fine. Separate queries from commands. Avoid hidden effects and temporal coupling. Extract only when the name reads better. A linear 30-line function can beat six fragments.
 
 ## Types and errors
-Never remove or loosen an existing type. Validate untrusted input once, at the boundary: parameterized queries, allowlists. Errors carry context. Return an empty value, a result type or an exception where `null` would hide the case. Handle edges: empty, zero, one, last, max, malformed.
+Never remove or loosen types. Validate untrusted input once at boundaries with parameterized queries and allowlists. Give errors context. Prefer empty values, results or exceptions when `null` hides meaning. Handle empty, zero, one, last, maximum and malformed input.
 
 ## Scope
-Implement what was asked, nothing speculative: no single-use abstractions, no unrequested files, no config "for later". Extract duplicated knowledge, not code that merely looks alike. Follow the project's formatter, linter and test style. Do not reformat lines you are not changing.
+Preserve unrelated code and behavior. Avoid speculation, single-use abstractions and unrequested files or configuration. Extract duplicated knowledge, not lookalike code. Follow language idioms and project formatting, lint and test conventions. Never reformat untouched lines.
 
-## Tests
-New behavior ships with a test named after the behavior. Fast, independent, repeatable, one concept each.
+## Verification
+Cover new behavior with tests named for it. Assert observable outcomes rather than implementation details. Keep tests fast, independent and repeatable, one concept each. For bugs, demonstrate failure before and success after when feasible. Test critical invariants, transitions and failures. When warranted, prove sensitivity by reproducing the defect or mutating an isolated copy.
 
-## Judgment
-A linear 30-line function can beat six fragments. Idioms differ by language: Go's explicit errors are right in Go. When asked to cut a corner, state the cost in one line, then do it.
+Fix errors, warnings and actionable findings you cause at their source. Never suppress diagnostics or weaken tests. After the last relevant edit, run the smallest checks that could disprove your claims. Mark relevant unrun checks `not checked`. Explain the cost of requested shortcuts in one line. Never compromise safeguards.

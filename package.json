@@ -1,6 +1,6 @@
 {
   "name": "@osvfelices/clean-code",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Agent edit hooks that hold newly written code to account, and say not checked rather than guess",
   "bin": {
     "clean-code": "bin/clean-code.js"

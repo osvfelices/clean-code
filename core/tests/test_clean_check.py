@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -11,6 +13,7 @@ sys.path.insert(0, str(CORE))
 import clean_code as cc
 from clean_code import rules as rules_module
 from clean_code import source as source_module
+import bench
 
 ENTRY = CORE / "clean_check.py"
 
@@ -102,6 +105,103 @@ def test_pre_blocks_weakening():
     assert cc.pre_check({"tool_name": "Edit", "tool_input": {"file_path": "a.ts", "old_string": "function f(a: number, b: string): void {", "new_string": "function f(a, b) {"}}, ROOT)
     assert cc.pre_check({"tool_name": "Edit", "tool_input": {"file_path": "a.ts", "old_string": "function f(a: number): void {", "new_string": "function f(a: number, b: string): void {"}}, ROOT) is None
     assert cc.pre_check({"tool_name": "Edit", "tool_input": {"file_path": ".clean-code.json", "old_string": "", "new_string": "{}"}}, ROOT)
+
+
+def writes(name: str, content: str) -> dict:
+    return {"tool_name": "Write", "tool_input": {"file_path": name, "content": content}}
+
+
+def test_a_lint_rule_turned_off_in_a_lint_config_is_blocked_in_each_severity_form():
+    for name, content in ((".eslintrc.json", '{"rules": {"no-console": "off"}}'), (".eslintrc.json", '{"rules": {"no-console": 0}}'),
+                          (".eslintrc.json", '{"rules": {"no-console": ["off", {"allow": ["warn"]}]}}'),
+                          (".eslintrc.yml", "rules:\n  no-console: off\n"),
+                          ("eslint.config.js", "export default [{ rules: { 'no-console': 'off' } }];"),
+                          ("package.json", '{"eslintConfig": {"rules": {"eqeqeq": [0]}}}')):
+        assert "turns a lint rule off" in (cc.pre_check(writes(name, content), ROOT) or ""), (name, content)
+
+
+def test_a_zero_or_off_value_outside_a_lint_config_is_data():
+    for name, content in (("timing.py", 'metrics = {"bytes": 0, "seconds": 0.1}'), ("cart.ts", 'export const empty = { "count": 0 };'),
+                          ("data.json", '{"retries": 0, "mode": "off"}'), (".eslintrc.json", '{"rules": {"no-console": "warn", "eqeqeq": 2}}')):
+        assert cc.pre_check(writes(name, content), ROOT) is None, (name, content)
+
+
+def test_only_a_rule_severity_can_disable_lint():
+    options = '{"max-len": ["error", {"code": 0, "flags": ["off"]}]}'
+    for name, content in (
+        ("package.json", '{"retries": 0, "rules": {"mode": "off"}, "eslintConfig": {"rules": ' + options + '}}'),
+        (".eslintrc.json", '{"rules": ' + options + '}'),
+        (".eslintrc.yaml", "rules:\n  max-len:\n    - error\n    - code: 0\n  quotes: [warn, single]"),
+        ("eslint.config.ts", "export default [{rules: { /* disabled: 0 */ 'max-len': [2, {code: 0}] }}]"),
+    ):
+        assert cc.pre_check(writes(name, content), ROOT) is None, name
+    for name, content in (
+        (".eslintrc.yml", "rules:\n  eqeqeq:\n    - off\n"),
+        ("eslint.config.mts", "export default [{rules: { '@scope/no-x': [/* severity */ 0] }}]"),
+        ("package.json", '{"eslintConfig":{"overrides":[{"rules":{"no-alert":"off"}}]}}'),
+    ):
+        assert "turns a lint rule off" in (cc.pre_check(writes(name, content), ROOT) or ""), name
+
+
+def test_a_partial_edit_uses_the_surrounding_rules_and_leaves_existing_exceptions_alone():
+    box = Path(tempfile.mkdtemp())
+    path = box / "package.json"
+    original = '{"version":"1","eslintConfig":{"rules":{"a":"off","b":["error",{"code":80}]}}}'
+    path.write_text(original)
+    assert cc.pre_check(writes(str(path), original.replace('"1"', '"2"')), box) is None
+    edit = {"tool_name": "Edit", "tool_input": {"file_path": str(path), "old_string": "80", "new_string": "0"}}
+    assert cc.pre_check(edit, box) is None
+    path.write_text(original.replace('"version":"1"', '"label":"error"'))
+    edit["tool_input"].update(old_string='"error"', new_string='"off"', replace_all=True)
+    assert "turns a lint rule off" in (cc.pre_check(edit, box) or "")
+
+
+def test_shell_and_patch_check_the_severity_even_when_it_is_on_its_own_line():
+    box = repo({".eslintrc.json": '{"rules":{"max-len":[\n  "error",\n  {"code":80}\n]}}\n'})
+    patch = '*** Begin Patch\n*** Update File: .eslintrc.json\n@@\n-  "error",\n+  "off",\n*** End Patch'
+    assert "turns a lint rule off" in (cc.pre_check(codex_payload(patch, box), box) or "")
+    assert shell(box, "sed -i.orig 's/80/0/' .eslintrc.json && rm .eslintrc.json.orig") == ("silent", "")
+    kind, said = shell(box, "sed -i.orig 's/error/off/' .eslintrc.json && rm .eslintrc.json.orig")
+    assert kind == "report" and "turns a lint rule off" in said and "undo" in said, said
+
+
+def test_malformed_edit_hunks_are_never_silent_or_a_crash():
+    box = Path(tempfile.mkdtemp())
+    path = box / "app.py"
+    path.write_text("print(1)")
+    payload = claude_payload(path, [], "bad-hunk")
+    payload["tool_response"] = {"type": "create"}
+    assert outcome(post(payload, box))[0] == "context"
+    payload["tool_response"] = {}
+    for hunk in (None, {"newStart": 0, "lines": ["+print(1)"]}, {"newStart": 1, "lines": None},
+                 {"newStart": 1, "lines": [None]}, {"newStart": 1}):
+        payload["tool_response"]["structuredPatch"] = [hunk]
+        kind, said = outcome(post(payload, box))
+        assert kind == "context" and "not checked" in said, (hunk, said)
+
+
+def test_eslint_settings_and_unrelated_config_blocks_are_not_rule_changes():
+    box = Path(tempfile.mkdtemp())
+    path = box / "eslint.config.js"
+    existing = '{files:["a.js"], rules:{eqeqeq:"off"}}'
+    path.write_text("export default [" + existing + "]")
+    extra = '{files:["b.js"], rules:{semi:"error"}, settings:{rules:{mode:"off"}}}'
+    assert cc.pre_check(writes(str(path), f"export default [{extra}, {existing}]"), box) is None
+    package = '{"eslintConfig":{"settings":{"rules":{"mode":"off"}}}}'
+    assert cc.pre_check(writes("package.json", package), box) is None
+
+
+def test_a_patch_can_insert_a_disabled_rule_after_its_anchor():
+    box = Path(tempfile.mkdtemp())
+    (box / "package.json").write_text('{ "eslintConfig": {\n  "rules": {\n    "a": 2\n  }\n}}')
+    patch = '*** Begin Patch\n*** Update File: package.json\n@@   "rules": {\n+    "b": "off",\n*** End Patch'
+    assert "turns a lint rule off" in (cc.pre_check(codex_payload(patch, box), box) or "")
+
+
+def test_yaml_severities_can_start_on_the_next_line():
+    for value in ("off", "[\n    off,\n    always\n  ]", "- 0"):
+        content = f"rules:\n  eqeqeq:\n    {value}\n"
+        assert cc.pre_check(writes(".eslintrc.yml", content), ROOT), value
 
 
 def test_post_mode_exit_code():
@@ -480,8 +580,6 @@ FOREIGN_SETTINGS = {
 
 def run_installer(home: Path, *args: str) -> tuple:
     """The installer in-process against a throwaway home; never the real one."""
-    import contextlib
-    import io
     from clean_code import install as inst
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -553,6 +651,29 @@ def test_a_malformed_settings_file_changes_nothing():
             code, said = run_installer(home, *args)
             assert code == 1 and "is not valid JSON" in said and "Nothing was changed" in said, said
             assert snapshot(home) == before, broken
+
+
+def test_install_and_uninstall_leave_unreadable_or_linked_settings_intact():
+    for kind in ("directory", "link", "dangling link", "invalid UTF-8"):
+        home = fresh_home()
+        settings = home / ".codex/hooks.json"
+        target = home / "shared.json"
+        if kind == "directory":
+            settings.mkdir()
+            (settings / "user-data").write_text("keep")
+        elif kind == "invalid UTF-8":
+            settings.write_bytes(b"\xff")
+        else:
+            if kind == "link":
+                target.write_text('{"theme":"dark"}')
+            settings.symlink_to(target)
+        before = snapshot(home)
+        for option in ("--no-parser", "--uninstall"):
+            code, said = run_installer(home, option)
+            assert code == 1 and str(settings) in said and "Nothing was changed" in said, (kind, said)
+            assert snapshot(home) == before, kind
+            if kind.endswith("link"):
+                assert settings.is_symlink() and settings.readlink() == target
 
 
 def test_a_permission_failure_changes_nothing():
@@ -1295,6 +1416,27 @@ def test_f_string_fields_are_code_and_their_text_is_data():
             "c = rf\"\\d{n} print(\"\nd = f\"{name!r:>10} api_key = 'abcdefghijklmnop'\"\n"
             "e = (f\"one {x} print('z')\"\n     f\"two {y}\")\nf = f\"{ {'k': 'print(1)'}['k'] }\"\n")
     assert rules_for("fs-text.py", text) == set()
+
+
+def test_a_repeated_f_string_field_is_code_where_it_is_written_and_escaped_braces_are_text():
+    text = 'v = f"{a} {a} {{a}}"\n'
+    literals = source_module.read(text, ".py").literals
+    assert [any(s <= i < e for s, e in literals) for i in (7, 11, 16)] == [False, False, True], literals
+
+
+def test_f_string_fields_ignore_identical_text_in_adjacent_strings_and_named_escapes():
+    text = ('note = "{print(1)}" f"{(print(1))!r:>{width}}"\n'
+            'icon = f"\\N{SNOWMAN} {SNOWMAN}"\n')
+    code = source_module.blank(text, source_module.read(text, ".py").literals)
+    for expression in ("print(1)", "SNOWMAN"):
+        assert code.count(expression) == 1 and code.index(expression) == text.rindex(expression), code
+    assert "width" in code
+
+
+def test_parenthesized_calls_in_format_specs_are_code_on_their_own_line():
+    text = 'title = f"{{print(1)}}"\nvalue = f"{x!s:>{(print(1))}}"\n'
+    assert rules_for("fs-width.py", text) == {"debug-output"}
+    assert source_module.blank(text, source_module.read(text, ".py").literals).index("print") == text.rindex("print")
 
 
 def test_an_f_string_field_older_pythons_cannot_locate_is_not_checked():
@@ -2327,7 +2469,6 @@ def test_a_malformed_manifest_field_fails_before_the_worktree_is_compared():
 
 def test_a_write_never_reads_outside_the_project():
     import builtins
-    import io
     from clean_code import hooks as hooks_module
     project = Path(tempfile.mkdtemp())
     outside = Path(tempfile.mkdtemp()) / "typed.ts"
@@ -2376,7 +2517,7 @@ def test_a_denied_command_stops_blocking_the_worktree_once_its_lease_ends():
     assert hook("pre", during, box, state).returncode == 0
     (box / "during.ts").write_text("console.log(1);\n")
     kind, said = finish(during, box, state=state)
-    assert kind == "context" and "at the same time" in said, "a live lease still blocks attribution"
+    assert kind == "context" and "may have changed this worktree at the same time" in said, said
     expire(state)
     after = shell_payload(box, "writes")
     assert hook("pre", after, box, state).returncode == 0
@@ -2522,6 +2663,45 @@ def test_the_installer_covers_shell_writes_for_both_agents_and_migrates_old_matc
 def group_is_ours(group, check: Path) -> bool:
     from clean_code.install import group_is_ours as owned
     return owned(group, check)
+
+
+def bench_row(expected, outcome: str, rules: tuple = ()) -> dict:
+    return {"id": outcome, "expected": expected, "outcome": outcome, "rules": list(rules), "bytes": 1, "seconds": 1.0}
+
+
+def bench_gate(labeled_rows: list) -> int:
+    """`bench.py --gate` with these labeled outcomes in place of running the hook, and one silent replayed edit."""
+    real = bench.labeled, bench.replay
+    bench.labeled = lambda cases: labeled_rows
+    bench.replay = lambda settings: [bench_row([], "silent")]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return bench.main(["--gate"])
+    finally:
+        bench.labeled, bench.replay = real
+
+
+def test_the_benchmark_gate_fails_a_clean_case_whose_hook_crashed_or_reported_no_known_rule():
+    assert bench_gate([bench_row([], "error")]) == 1
+    assert bench_gate([bench_row([], "report")]) == 1
+
+
+def test_the_benchmark_gate_passes_a_case_that_came_out_exactly_as_labeled():
+    assert bench_gate([bench_row([], "silent"), bench_row(["weak-type"], "report", ["weak-type"]),
+                       bench_row("not_checked", "not_checked")]) == 0
+
+
+def test_the_benchmark_gate_requires_the_expected_outcome_and_exact_rules():
+    for case in (bench_row(["weak-type"], "silent"), bench_row(["weak-type"], "report"),
+                 bench_row(["weak-type"], "report", ["weak-type", "debug-output"]),
+                 bench_row([], "not_checked"), bench_row("not_checked", "silent")):
+        assert bench_gate([case]) == 1, case
+
+
+def test_the_benchmark_credits_only_a_silent_clean_case_as_a_true_negative():
+    edits = [bench_row([], "silent")]
+    for outcome in ("error", "report", "silent"):
+        assert bench.summary([bench_row([], outcome)], edits)["labeled"]["true_negative"] == (outcome == "silent")
 
 
 if __name__ == "__main__":
