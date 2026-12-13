@@ -1,4 +1,7 @@
-<p align="center"><img src="assets/executor.png" alt="" width="180"></p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/executor-light.png">
+  <img src="assets/executor.png" alt="" width="180">
+</picture></p>
 
 <h1 align="center">clean-code</h1>
 
