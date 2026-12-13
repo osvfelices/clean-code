@@ -15,24 +15,16 @@ A short skill carries the engineering judgment no hook can check.</p>
 npx github:osvfelices/clean-code install
 ```
 
-<p align="center">181 tests on six Python configurations · 43 labeled and 48 replayed edits ·
-verified in Claude Code and Codex · no model calls, no background processes</p>
-
-> Clean code reads like prose. It feels written by someone who cares.
-> Always try to leave code cleaner than you found it.
-
----
-
 ## Why
 
 An agent writes code faster than anyone reviews it, and it leaves things behind a person rarely
 would: a comment narrating the edit it just made, a `console.log` from the attempt that failed, an
 `as any` that silenced the type error instead of answering it, a suppression above the line it was
-meant to fix. None of it breaks a build, so nothing catches it. Each piece is too small to schedule.
-It is paid for on every later read.
+meant to fix. None of it breaks a build, so nothing catches it, and each piece is too small to
+schedule a fix for. Every later reader pays for it.
 
-The cheap moment to remove it is the moment it is written, by the agent that wrote it, while the
-edit is still in front of it. That is where this runs.
+The cheapest time to remove it is when it is written, by the agent that wrote it, while the edit is
+still in front of it. The hooks run at that moment.
 
 ## After an edit
 
@@ -68,8 +60,7 @@ price.ts
 clean-code: card.tsx not checked, JSX needs tree-sitter to be read reliably
 ```
 
-That last one is the point. A checker that falls silent when it is unsure trains everyone to read
-silence as approval.
+A checker that stays silent when it is unsure teaches people to read silence as approval.
 
 Before an edit lands, a second hook blocks the moves that hide a problem rather than solve it:
 removing a type annotation, turning off strict mode or a lint rule, bypassing a commit hook,
@@ -91,18 +82,14 @@ Repeated rules are compared in order, so review reordered overrides manually.
 
 ## Hooks and the skill
 
-**The hooks are deterministic.** The same edit gets the same answer, with no model call. They
+**Hooks.** The same edit gets the same answer, with no model call. They
 find residue by line and block the moves that weaken a safeguard. They cannot judge whether a
 name misleads or a function does two jobs.
 
-**The skill is judgment.** `skills/clean-code/SKILL.md` is 638 tokens of senior engineering
-practice: names that reveal intent, one job per function, errors that carry context, validation at
-the boundary, nothing speculative, tests named after the behavior, and the function you touch left
-cleaner than you found it. Both hosts let the model decide whether to load it; to be sure, name it:
-`/clean-code` in Claude Code or `$clean-code` in Codex.
-
-Each covers what the other cannot. A hook cannot read intent, and a skill cannot prove it was
-followed.
+**Skill.** `skills/clean-code/SKILL.md` is 638 tokens of engineering practice for what a hook
+cannot judge: names that reveal intent, one job per function, errors that carry context, validation
+at the boundary, nothing speculative, tests named after the behavior, and the function you touch left
+cleaner than you found it. Install says how to load it.
 
 ## How it differs
 
@@ -112,8 +99,8 @@ what they could not check.
 
 **From a general-purpose linter.** A linter reads whole files and reports what was already wrong
 with them. clean-code holds only the new lines to account, looks for what agents leave behind
-rather than general style, and blocks an agent from switching the checks off. Keep your linter;
-this runs beside it.
+rather than general style, and blocks an agent from switching the checks off. It runs alongside
+your linter, not instead of it.
 
 ## Why it is lightweight
 
@@ -166,7 +153,7 @@ reaches it by RPC. Server-only means a Node builtin Next.js does not replace in 
 names one. The finding lands on the import that opens the path. An import it cannot resolve, or a
 graph past 2,000 modules, is reported as not checked.
 
-It is deliberately narrow: one boundary, stated precisely, not a general architecture checker.
+It checks this one boundary only; it is not a general architecture checker.
 
 ## Evidence
 
@@ -183,7 +170,7 @@ measurements, not guaranteed or exactly reproducible timings.
 | bytes the agent reads, total and per edit | 113, 2.4 | 287, 6.0 |
 | hook time per edit, median | 50 to 65 ms | 55 to 80 ms |
 
-Read these for what they are. The labeled edits were written to exercise each rule, so 0 missed
+The labeled edits were written to exercise each rule, so 0 missed
 and 0 invented says the rules do what they claim on those cases, not that they catch everything.
 The replayed edits are mostly Python, so their silence says little about a React codebase, where
 the comment rules speak up far more often. Times depend on the machine. None of this is a formal
@@ -286,14 +273,14 @@ defaults.
 
 ## Design decisions
 
-**Only the edit is accountable.** Editing one line of a legacy module used to report everything
+**Only the edited lines are checked.** Editing one line of a legacy module used to report everything
 already wrong with it; on one real working tree, 167 of 169 findings were inherited. The lines come
 from the edit's own coordinates, Claude Code's `structuredPatch` or each Codex hunk located by its
 context, never from matching text. Identical text elsewhere is not the edit, and a deletion
 introduces nothing. When the lines cannot be established, the file is not checked; it is never
 billed whole.
 
-**Shell commands are compared, not parsed.** No reading of a command says what `sed -i`, a Python
+**Shell commands are checked by comparing the worktree.** No reading of a command says what `sed -i`, a Python
 script or a formatter will write. Before a shell command runs, the hook records the Git worktree:
 Git already holds every clean tracked file, so only dirty and untracked files are copied. Afterwards
 it compares, and each changed file's added lines go through the same rules as an edit. Work that was
@@ -305,10 +292,10 @@ The hook observes the worktree at two moments, the tool's pre hook and its compl
 not know when every process the command started has finished. Writes that occur after the tool completion event, including detached or background descendants, are outside that observation boundary. Tracked and Git-visible untracked files are covered; Git-ignored paths are outside shell coverage unless they are already tracked, and `.clean-code.json` exclusions stay unchecked as before.
 
 **Read-only.** The hook reports and never writes to the file it checks. An automatic fixer that
-cannot tell a comment from a string corrupts code, and no amount of convenience is worth that.
+cannot tell a comment from a string can corrupt code.
 
-**Precision is earned on other people's code.** A rule that fires heavily on VS Code or the Python
-standard library is wrong, not them. That test removed a function-length rule (9% of real React
+**Rules are tuned on other people's code.** A rule that fires heavily on VS Code or the Python
+standard library is treated as wrong. That test removed a function-length rule (9% of real React
 components), turned an acronym allowlist into a closed set of emphasis words, and taught the
 test-skip rule that a conditional skip is a platform guard.
 
@@ -317,12 +304,16 @@ test-skip rule that a conditional skip is a platform guard.
 - TSX and JSX need the installer's tree-sitter environment; without it they are not checked.
 - Checked writers: Claude Code Edit, Write, Bash and PowerShell (failed runs included), Codex
   `apply_patch` and shell. MCP and other tools' writes are not seen.
-- A shell command is not checked, and the hook says so, outside a Git worktree, when another shell
-  command changes the same worktree at the same time, when its tool runs it in the background, when
-  its completion hook arrives after its lease (its timeout plus five minutes; 35 minutes on Codex),
-  and for changed files over 2 MB, links out of the worktree, nested repositories, submodules and
-  renames that cannot be proven. Writes outside the worktree, to untracked Git-ignored paths, or after the
-  completion hook, by a detached process or anything else, are not seen.
+- A shell command is not checked, and the hook says so:
+  - outside a Git worktree;
+  - when another shell command changes the same worktree at the same time;
+  - when its tool runs it in the background;
+  - when its completion hook arrives after its lease (its timeout plus five minutes; 35 minutes on
+    Codex);
+  - for changed files over 2 MB, links out of the worktree, nested repositories, submodules and
+    renames that cannot be proven.
+- Writes outside the worktree, to untracked Git-ignored paths, or after the completion hook, by a
+  detached process or anything else, are not seen.
 - The boundary rule follows webpack's Node substitutions for client builds; Turbopack's are not
   verified. Package `imports` fields and package-based `extends` in tsconfig are not resolved, so
   those edges are reported as not checked. An import used only as a type but written without
